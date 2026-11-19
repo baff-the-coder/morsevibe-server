@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MorseVibe Server</title>
+<style>
+  :root {
+    --bg: #0f1115; --card: #181b22; --line: #262b36; --text: #e8ebf2; --mute: #8a93a6;
+    --ok: #34d399; --bad: #f87171; --accent: #6366f1; --hot: #fbbf24;
+  }
+  @media (prefers-color-scheme: light) {
+    :root { --bg: #f4f5f9; --card: #ffffff; --line: #e1e4ec; --text: #161a23; --mute: #667085; }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; background: var(--bg); color: var(--text);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    display: flex; flex-direction: column; align-items: center; padding: 28px 16px; gap: 20px;
+    user-select: none; -webkit-user-select: none;
+  }
+  h1 { margin: 0; font-size: 22px; font-weight: 650; letter-spacing: .2px; }
+  .card { width: 100%; max-width: 520px; background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 6px 18px; }
+  .row { display: flex; justify-content: space-between; align-items: center; padding: 12px 0; border-bottom: 1px solid var(--line); gap: 12px; }
+  .row:last-child { border-bottom: 0; }
+  .label { color: var(--mute); font-size: 14px; }
+  .val { font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; }
+  .code { font-size: 26px; letter-spacing: 5px; }
+  .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: var(--bad); margin-right: 8px; vertical-align: middle; }
+  .dot.on { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+  .stage { display: flex; flex-direction: column; align-items: center; gap: 14px; margin-top: 8px; }
+  #tx {
+    width: 220px; height: 220px; border-radius: 50%; border: 0; cursor: pointer; color: #fff;
+    font-size: 20px; font-weight: 700; letter-spacing: 1px; touch-action: none;
+    background: radial-gradient(circle at 30% 25%, #818cf8, var(--accent));
+    box-shadow: 0 10px 30px rgba(99,102,241,.35), inset 0 -6px 14px rgba(0,0,0,.25);
+    transition: transform .04s, box-shadow .04s, background .04s;
+  }
+  #tx.active {
+    transform: scale(.96);
+    background: radial-gradient(circle at 30% 25%, #fde68a, var(--hot));
+    color: #3b2a00;
+    box-shadow: 0 0 0 10px rgba(251,191,36,.25), 0 0 40px rgba(251,191,36,.6);
+  }
+  #tx:disabled { opacity: .45; cursor: not-allowed; }
+  #indicator { height: 22px; font-weight: 700; color: var(--hot); letter-spacing: 2px; visibility: hidden; }
+  #indicator.show { visibility: visible; }
+  .hint { color: var(--mute); font-size: 13px; }
+  .ips { display: flex; flex-direction: column; gap: 2px; }
+</style>
+</head>
+<body>
+  <h1>MorseVibe Server</h1>
+  <a class="hint" href="/chess.html" style="color:var(--accent);font-weight:600;text-decoration:none">♞ Abrir MorseChess (tablero de ajedrez) →</a>
+
+  <div class="card">
+    <div class="row"><span class="label">Servidor</span><span class="val"><span class="dot" id="dSrv"></span><span id="tSrv">Detenido</span></span></div>
+    <div class="row"><span class="label">IP local</span><span class="val ips" id="ips">—</span></div>
+    <div class="row"><span class="label">Puerto</span><span class="val" id="port">—</span></div>
+    <div class="row"><span class="label">Código de vinculación</span><span class="val code" id="code">——</span></div>
+    <div class="row"><span class="label">Android</span><span class="val"><span class="dot" id="dAnd"></span><span id="tAnd">Desconectado</span></span></div>
+  </div>
+
+  <div class="stage">
+    <button id="tx" disabled>TRANSMITIR</button>
+    <div id="indicator">● TRANSMITIENDO</div>
+    <div class="hint">Mantén pulsado el botón o la barra espaciadora</div>
+  </div>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const btn = $('tx');
+  let ws = null, ready = false, held = false, hbTimer = null, retry = 500;
+
+  function setSrv(on) {
+    $('dSrv').classList.toggle('on', on);
+    $('tSrv').textContent = on ? 'Iniciado' : 'Detenido';
+    btn.disabled = !on;
+    if (!on) { $('dAnd').classList.remove('on'); $('tAnd').textContent = 'Desconectado'; setActive(false); }
+  }
+  function setActive(a) {
+    btn.classList.toggle('active', a);
+    $('indicator').classList.toggle('show', a);
+  }
+  function tx(type) {
+    if (ws && ready) ws.send(JSON.stringify({ type, device_id: 'pc_ui', timestamp: Date.now() }));
+  }
+
+  function connect() {
+    ws = new WebSocket(`ws://${location.host}/ws`);
+    ws.onopen = () => ws.send(JSON.stringify({ type: 'CONNECT', role: 'transmitter', device_id: 'pc_ui' }));
+    ws.onmessage = (e) => {
+      let m; try { m = JSON.parse(e.data); } catch { return; }
+      if (m.type === 'CONNECT' && m.ok) {
+        ready = true; retry = 500; setSrv(true);
+        hbTimer = setInterval(() => tx('HEARTBEAT'), 1000);
+      } else if (m.type === 'STATUS') {
+        $('ips').innerHTML = (m.ips.length ? m.ips : ['(sin red)']).map(i => `<span>${i}</span>`).join('');
+        $('port').textContent = m.port;
+        $('code').textContent = m.code;
+        $('dAnd').classList.toggle('on', m.receiver_connected);
+        $('tAnd').textContent = m.receiver_connected ? `Conectado (${m.receiver_id})` : 'Desconectado';
+        setActive(m.pressed);        // el servidor es la fuente de verdad
+        if (!m.pressed) held = false;
+      }
+    };
+    ws.onclose = () => {
+      ready = false; clearInterval(hbTimer); setSrv(false); held = false;
+      setTimeout(connect, retry); retry = Math.min(retry * 2, 4000);
+    };
+    ws.onerror = () => {};
+  }
+
+  function down() { if (held || !ready) return; held = true; setActive(true); tx('PRESS'); }
+  function up()   { if (!held) return;          held = false; setActive(false); tx('RELEASE'); }
+
+  btn.addEventListener('pointerdown', (e) => { e.preventDefault(); btn.setPointerCapture(e.pointerId); down(); });
+  btn.addEventListener('pointerup', up);
+  btn.addEventListener('pointercancel', up);
+  btn.addEventListener('lostpointercapture', up);
+  btn.addEventListener('contextmenu', (e) => e.preventDefault());
+
+  window.addEventListener('keydown', (e) => {
+    if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) down(); }
+  });
+  window.addEventListener('keyup', (e) => {
+    if (e.code === 'Space') { e.preventDefault(); up(); }
+  });
+  // Nunca dejar una pulsación colgada si la ventana pierde el foco.
+  window.addEventListener('blur', up);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) up(); });
+  window.addEventListener('beforeunload', up);
+
+  setSrv(false);
+  connect();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,25 @@
+{
+  "name": "morsevibe-server",
+  "version": "2.0.0",
+  "description": "MorseVibe Server: transmisor de pulsaciones y MorseChess (tablero de ajedrez que vibra en Morse) hacia la app Android por Wi-Fi local",
+  "main": "server.js",
+  "bin": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test/engine.test.js && node test/morse.test.js && node test/pulse-queue.test.js && node test/package.test.js && node test/e2e.js",
+    "test:engine": "node test/engine.test.js",
+    "test:morse": "node test/morse.test.js",
+    "bench": "node tools/bench.js",
+    "build:exe": "pkg . --targets node22-win-x64 --output dist/MorseVibe.exe"
+  },
+  "pkg": {
+    "assets": ["public/**/*"]
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@yao-pkg/pkg": "^6.0.0"
+  },
+  "license": "MIT"
+}

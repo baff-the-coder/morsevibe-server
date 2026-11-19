@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MorseChess</title>
+<link rel="icon" href="data:,">
+<style>
+  :root {
+    --bg: #0f1115; --card: #181b22; --line: #262b36; --text: #e8ebf2; --mute: #8a93a6;
+    --ok: #34d399; --bad: #f87171; --accent: #6366f1; --hot: #fbbf24;
+    --sq-l: #4b5368; --sq-d: #2c3243; --hl: rgba(99,102,241,.55); --last: rgba(251,191,36,.28);
+    --pc-w: #f6f7fb; --pc-b: #0d0f14; --pc-w-edge: #0d0f14; --pc-b-edge: #c9cfdf;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --bg: #f4f5f9; --card: #ffffff; --line: #e1e4ec; --text: #161a23; --mute: #667085;
+      --sq-l: #e9ecf5; --sq-d: #8c97b8; --hl: rgba(99,102,241,.5); --last: rgba(251,191,36,.38);
+      --pc-w: #ffffff; --pc-b: #12151c; --pc-w-edge: #12151c; --pc-b-edge: #ffffff;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; background: var(--bg); color: var(--text);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    padding: 22px 16px 40px; user-select: none; -webkit-user-select: none;
+  }
+  header { max-width: 1120px; margin: 0 auto 18px; display: flex; align-items: baseline; gap: 16px; }
+  h1 { margin: 0; font-size: 22px; font-weight: 650; letter-spacing: .2px; }
+  a.back { color: var(--mute); font-size: 14px; text-decoration: none; }
+  a.back:hover { color: var(--text); }
+  .layout { max-width: 1120px; margin: 0 auto; display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 22px; align-items: start; }
+  @media (max-width: 920px) { .layout { grid-template-columns: 1fr; } }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 14px 18px; }
+  h2 { margin: 0 0 8px; font-size: 15px; font-weight: 650; color: var(--mute); letter-spacing: .4px; text-transform: uppercase; }
+
+  /* ---- tablero ---- */
+  .boardrow { display: flex; gap: 18px; align-items: flex-start; flex-wrap: wrap; }
+  .boardwrap { position: relative; width: min(100%, 560px); aspect-ratio: 1; flex: 0 1 560px; border-radius: 12px; overflow: hidden;
+    border: 2px solid var(--line); transition: box-shadow .03s, border-color .03s; touch-action: none; }
+  .boardwrap.flash { border-color: var(--hot); box-shadow: 0 0 0 6px rgba(251,191,36,.28), 0 0 38px rgba(251,191,36,.55); }
+  #board { position: absolute; inset: 0; display: grid; grid-template-columns: repeat(8, 1fr); grid-template-rows: repeat(8, 1fr); container-type: size; }
+  .sq { position: relative; display: flex; align-items: center; justify-content: center; cursor: default; }
+  .sq.l { background: var(--sq-l); } .sq.d { background: var(--sq-d); }
+  .sq.last::before { content: ""; position: absolute; inset: 0; background: var(--last); }
+  .sq.sel::before { content: ""; position: absolute; inset: 0; background: var(--hl); }
+  .sq.pend::before { content: ""; position: absolute; inset: 0; background: rgba(251,191,36,.35); }
+  .sq.chk::after { content: ""; position: absolute; inset: 4%; border-radius: 50%; box-shadow: 0 0 0 3px var(--bad) inset, 0 0 14px var(--bad); }
+  .sq.tgt::after { content: ""; position: absolute; width: 28%; height: 28%; border-radius: 50%; background: var(--hl); }
+  .sq.tgt.cap::after { width: 90%; height: 90%; background: transparent; border: 5px solid var(--hl); }
+  .sq.mine { cursor: pointer; }
+  .coord { position: absolute; font-size: 10px; font-weight: 600; opacity: .7; pointer-events: none; }
+  .coord.f { right: 4px; bottom: 2px; } .coord.r { left: 4px; top: 2px; }
+  .pc { position: relative; z-index: 1; font-size: 44px; font-size: 10.4cqw; line-height: 1; pointer-events: none;
+    font-family: "Segoe UI Symbol", "Noto Sans Symbols 2", "DejaVu Sans", "Apple Symbols", serif; }
+  .pc.w { color: var(--pc-w); -webkit-text-stroke: 1.2px var(--pc-w-edge); text-shadow: 0 1px 2px rgba(0,0,0,.35); }
+  .pc.b { color: var(--pc-b); -webkit-text-stroke: .6px var(--pc-b-edge); }
+  svg#arrow { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 5; }
+  .ghost { position: fixed; z-index: 99; pointer-events: none; transform: translate(-50%, -55%); font-size: 62px;
+    font-family: "Segoe UI Symbol", "Noto Sans Symbols 2", "DejaVu Sans", serif; }
+
+  fieldset.color { border: 1px solid var(--line); border-radius: 12px; padding: 8px 14px 10px; margin: 0; background: var(--card); }
+  fieldset.color legend { color: var(--mute); font-size: 12px; padding: 0 6px; text-transform: uppercase; letter-spacing: .4px; }
+  fieldset.color label { display: flex; align-items: center; gap: 8px; padding: 5px 0; cursor: pointer; font-weight: 600; }
+  input[type=radio], input[type=checkbox] { accent-color: var(--accent); }
+
+  .send { margin-top: 16px; }
+  .send label.big { display: block; color: var(--mute); font-size: 13px; margin-bottom: 6px; }
+  .sendrow { display: flex; gap: 10px; align-items: stretch; }
+  #pattern { flex: 1; min-width: 0; font: 600 18px ui-monospace, "Cascadia Mono", Consolas, monospace; letter-spacing: 2px; padding: 12px 14px;
+    background: var(--card); color: var(--text); border: 1px solid var(--line); border-radius: 12px; user-select: text; -webkit-user-select: text; }
+  #pattern.sent { color: var(--mute); }
+  #btnSend { width: 62px; border: 0; border-radius: 12px; background: var(--accent); color: #fff; font-size: 26px; cursor: pointer;
+    box-shadow: 0 6px 18px rgba(99,102,241,.35); }
+  #btnSend:disabled { opacity: .4; cursor: not-allowed; box-shadow: none; }
+  .meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-top: 10px; font-size: 13px; color: var(--mute); }
+  #lamp { width: 14px; height: 14px; border-radius: 50%; background: var(--line); display: inline-block; vertical-align: middle; margin-right: 6px; }
+  #lamp.on { background: var(--hot); box-shadow: 0 0 12px var(--hot); }
+  #prog { flex-basis: 100%; height: 4px; background: var(--line); border-radius: 2px; overflow: hidden; }
+  #progbar { height: 100%; width: 0; background: var(--hot); }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  button.btn { font: inherit; font-size: 14px; font-weight: 600; padding: 9px 14px; border-radius: 10px; cursor: pointer;
+    background: var(--card); color: var(--text); border: 1px solid var(--line); }
+  button.btn:hover:not(:disabled) { border-color: var(--accent); }
+  button.btn:disabled { opacity: .4; cursor: not-allowed; }
+  button.btn.danger { border-color: var(--bad); color: var(--bad); }
+  label.chk { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; color: var(--mute); cursor: pointer; }
+  #promoWrap { display: none; align-items: center; gap: 8px; }
+  #promoWrap.show { display: inline-flex; }
+  select, input[type=text], textarea { font: inherit; font-size: 13px; color: var(--text); background: var(--bg); border: 1px solid var(--line);
+    border-radius: 8px; padding: 6px 8px; user-select: text; -webkit-user-select: text; }
+  textarea { width: 100%; height: 70px; resize: vertical; font-family: ui-monospace, Consolas, monospace; }
+
+  .game { margin-top: 16px; }
+  #status { font-weight: 650; }
+  .chip { display: inline-block; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; margin-left: 8px; vertical-align: middle; background: var(--line); }
+  .chip.bad { background: var(--bad); color: #fff; } .chip.mute { background: var(--mute); color: #fff; }
+  ol#moves { margin: 10px 0 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 4px 14px;
+    font: 13px ui-monospace, Consolas, monospace; max-height: 190px; overflow: auto; user-select: text; -webkit-user-select: text; }
+  ol#moves li .n { color: var(--mute); display: inline-block; width: 2.2em; }
+  ol#moves .me { color: var(--text); font-weight: 700; } ol#moves .rv { color: var(--mute); }
+  ol#moves .me::before { content: "●"; color: var(--hot); font-size: 9px; margin-right: 3px; vertical-align: 1px; }
+
+  /* ---- columna derecha ---- */
+  .vib { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 18px; }
+  #tx { width: 200px; height: 200px; border-radius: 50%; border: 0; cursor: pointer; color: #fff; font-size: 22px; font-weight: 700; letter-spacing: 1px; touch-action: none;
+    background: radial-gradient(circle at 30% 25%, #818cf8, var(--accent)); box-shadow: 0 10px 30px rgba(99,102,241,.35), inset 0 -6px 14px rgba(0,0,0,.25);
+    transition: transform .04s, box-shadow .04s, background .04s; }
+  #tx.active { transform: scale(.96); background: radial-gradient(circle at 30% 25%, #fde68a, var(--hot)); color: #3b2a00;
+    box-shadow: 0 0 0 10px rgba(251,191,36,.25), 0 0 40px rgba(251,191,36,.6); }
+  #tx:disabled { opacity: .45; cursor: not-allowed; }
+  #indicator { height: 20px; font-weight: 700; color: var(--hot); letter-spacing: 2px; visibility: hidden; }
+  #indicator.show { visibility: visible; }
+  .hint { color: var(--mute); font-size: 12px; text-align: center; }
+  .row { display: flex; justify-content: space-between; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--line); gap: 10px; font-size: 14px; }
+  .row:last-of-type { border-bottom: 0; }
+  .label { color: var(--mute); } .val { font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; }
+  .val.code { letter-spacing: 4px; font-size: 17px; }
+  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--bad); margin-right: 7px; vertical-align: middle; }
+  .dot.on { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+  #warn { display: none; margin: 8px 0 0; padding: 8px 10px; border-radius: 10px; background: rgba(248,113,113,.14); color: var(--bad); font-size: 12px; }
+  #warn.show { display: block; }
+  .speed { display: flex; align-items: center; gap: 8px; } .speed input[type=range] { width: 120px; accent-color: var(--accent); }
+  details { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 8px; }
+  summary { cursor: pointer; font-weight: 650; padding: 4px 0; }
+  .sub { margin: 8px 0; display: flex; flex-direction: column; gap: 6px; }
+  .sub .line { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  .sub input[type=text] { width: 110px; }
+  #seqinfo { font-size: 12px; color: var(--mute); }
+
+  #msg { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); max-width: min(92vw, 620px); padding: 11px 16px; border-radius: 12px;
+    background: var(--card); border: 1px solid var(--line); box-shadow: 0 10px 30px rgba(0,0,0,.35); font-size: 14px; opacity: 0; pointer-events: none; transition: opacity .2s; z-index: 50; }
+  #msg.show { opacity: 1; } #msg.err { border-color: var(--bad); } #msg.ok { border-color: var(--ok); }
+  #offline { display: none; position: fixed; inset: 0; background: rgba(0,0,0,.55); z-index: 60; align-items: center; justify-content: center; color: #fff; font-weight: 650; font-size: 18px; }
+  #offline.show { display: flex; }
+</style>
+</head>
+<body>
+  <header>
+    <h1>MorseChess</h1>
+    <a class="back" href="/">← Panel MorseVibe</a>
+  </header>
+
+  <div class="layout">
+    <!-- ================= IZQUIERDA: tablero ================= -->
+    <section>
+      <div class="boardrow">
+        <div class="boardwrap" id="boardwrap">
+          <div id="board" aria-label="Tablero de ajedrez"></div>
+          <svg id="arrow" viewBox="0 0 800 800" aria-hidden="true"></svg>
+        </div>
+        <fieldset class="color">
+          <legend>Color</legend>
+          <label><input type="radio" name="color" value="white" id="cWhite" checked> Blancas</label>
+          <label><input type="radio" name="color" value="black" id="cBlack"> Negras</label>
+        </fieldset>
+      </div>
+
+      <div class="send">
+        <label class="big" for="pattern">Mandar jugada</label>
+        <div class="sendrow">
+          <input id="pattern" type="text" readonly placeholder="Elige la pieza y la casilla de destino…" aria-label="Patrón Morse del movimiento">
+          <button id="btnSend" title="Enviar al Android" aria-label="Enviar al Android" disabled>▷</button>
+        </div>
+        <div class="meta">
+          <span><span id="lamp"></span><span id="dur">—</span></span>
+          <span id="promoWrap"><label for="promo">Coronación</label>
+            <select id="promo"><option value="q">Dama (por defecto)</option><option value="r">Torre</option><option value="b">Alfil</option><option value="n">Caballo</option></select></span>
+          <label class="chk"><input type="checkbox" id="autoSend"> Enviar automáticamente al mover</label>
+          <div id="prog"><div id="progbar"></div></div>
+        </div>
+        <div class="actions">
+          <button class="btn" id="btnRepeat" disabled>Repetir último</button>
+          <button class="btn danger" id="btnCancel">Cancelar vibración</button>
+          <button class="btn" id="btnNew">Nueva partida</button>
+        </div>
+      </div>
+
+      <div class="card game">
+        <div id="status">—</div>
+        <ol id="moves"></ol>
+      </div>
+    </section>
+
+    <!-- ================= DERECHA ================= -->
+    <aside style="display:flex;flex-direction:column;gap:18px">
+      <div class="card vib">
+        <button id="tx" disabled>Vibrar</button>
+        <div id="indicator">● TRANSMITIENDO</div>
+        <div class="hint">Mantén pulsado el círculo o la barra espaciadora</div>
+      </div>
+
+      <div class="card">
+        <h2>Conf</h2>
+        <div class="row"><span class="label">IP local</span><span class="val" id="ips">—</span></div>
+        <div class="row"><span class="label">Puerto</span><span class="val" id="port">—</span></div>
+        <div class="row"><span class="label">Código de vinculación</span><span class="val code" id="code">——</span></div>
+        <div class="row"><span class="label">Android</span><span class="val"><span class="dot" id="dAnd"></span><span id="tAnd">Desconectado</span></span></div>
+        <div id="warn"></div>
+        <div class="row"><span class="label">Modo de codificación</span>
+          <select id="mode"><option value="standard">Morse estándar</option><option value="binary">Binario compacto</option><option value="hybrid">Híbrido (letra + conteo)</option></select></div>
+        <div class="row"><span class="label">Velocidad (T)</span>
+          <span class="speed"><input type="range" id="unit" min="80" max="300" step="10" value="150"><span class="val"><span id="unitv">150</span> ms</span></span></div>
+        <div class="row"><span class="label">Política de cola</span>
+          <select id="policy"><option value="queue">Poner en cola</option><option value="replace">Reemplazar</option></select></div>
+        <div class="row"><span class="label">Agrupar pulsos (híbrido)</span><input type="checkbox" id="group"></div>
+        <div class="row"><span class="label">Jugar sin Android</span><input type="checkbox" id="noRx"></div>
+
+        <details id="rival">
+          <summary>Emular rival</summary>
+          <div class="sub">
+            <label class="chk"><input type="checkbox" id="rivalBoard"> Mover las piezas del rival en el tablero</label>
+            <div class="line"><input type="text" id="rivalMove" placeholder="e7 e5" maxlength="12" aria-label="Jugada del rival"><button class="btn" id="btnRivalMove">Mover rival</button></div>
+            <div class="line"><button class="btn" id="btnRandom">Movimiento aleatorio</button></div>
+          </div>
+          <div class="sub">
+            <div class="line"><select id="seqKind"><option value="list">Lista (e7e5 b8c6 …)</option><option value="pgn">PGN</option></select>
+              <button class="btn" id="btnLoad">Cargar</button></div>
+            <textarea id="seqText" placeholder="e7e5 b8c6 g8f6" spellcheck="false"></textarea>
+            <div class="line"><button class="btn" id="btnNext" disabled>Siguiente</button><button class="btn" id="btnSkip" disabled>Saltar</button><button class="btn" id="btnClear" disabled>Vaciar</button><span id="seqinfo">Sin secuencia</span></div>
+          </div>
+          <div class="sub">
+            <div class="line"><label class="label" for="autoReply" style="font-size:13px">Respuesta automática</label>
+              <select id="autoReply"><option value="off">Desactivada</option><option value="random">Aleatoria</option><option value="sequence">Desde la secuencia</option></select></div>
+          </div>
+        </details>
+      </div>
+    </aside>
+  </div>
+
+  <div id="msg" role="status"></div>
+  <div id="offline">Servidor desconectado… reintentando</div>
+  <script src="/chess.js"></script>
+</body>
+</html>
