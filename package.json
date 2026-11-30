@@ -6,7 +6,7 @@
   "bin": "server.js",
   "scripts": {
     "start": "node server.js",
-    "test": "node test/engine.test.js && node test/morse.test.js && node test/pulse-queue.test.js && node test/package.test.js && node test/e2e.js",
+    "test": "node test/engine.test.js && node test/morse.test.js && node test/pulse-queue.test.js && node test/package.test.js && node test/e2e.js && node test/northflank-edit.test.js",
     "test:engine": "node test/engine.test.js",
     "test:morse": "node test/morse.test.js",
     "bench": "node tools/bench.js",

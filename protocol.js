@@ -5,11 +5,11 @@
 const TYPES = new Set([
   // originales
   'CONNECT', 'PRESS', 'RELEASE', 'HEARTBEAT', 'DISCONNECT',
-  // transmisor -> servidor (ajedrez)
-  'NEW_GAME', 'SELECT', 'SEND_MOVE', 'EMULATE_ENEMY', 'SETTINGS', 'CANCEL', 'REPEAT_LAST',
+  // transmisor -> servidor (ajedrez y edición)
+  'NEW_GAME', 'SELECT', 'SEND_MOVE', 'SILENT_MOVE', 'UNDO_MOVE', 'PULSE_MOVE', 'EMULATE_ENEMY', 'SETTINGS', 'CANCEL', 'REPEAT_LAST',
 ]);
 // Tipos que solo envía el servidor (se documentan y validan al construirlos).
-const OUTGOING = new Set(['CONNECT', 'PRESS', 'RELEASE', 'HEARTBEAT', 'STATUS', 'GAME_STATE', 'ACK']);
+const OUTGOING = new Set(['CONNECT', 'PRESS', 'RELEASE', 'PATTERN', 'CANCEL', 'HEARTBEAT', 'STATUS', 'GAME_STATE', 'ACK']);
 
 const ROLES = new Set(['receiver', 'transmitter']);
 const DEVICE_ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
@@ -29,7 +29,7 @@ const ALLOWED = {
   receiver: new Set(['HEARTBEAT', 'DISCONNECT']),
   transmitter: new Set([
     'HEARTBEAT', 'DISCONNECT', 'PRESS', 'RELEASE',
-    'NEW_GAME', 'SELECT', 'SEND_MOVE', 'EMULATE_ENEMY', 'SETTINGS', 'CANCEL', 'REPEAT_LAST',
+    'NEW_GAME', 'SELECT', 'SEND_MOVE', 'SILENT_MOVE', 'UNDO_MOVE', 'PULSE_MOVE', 'EMULATE_ENEMY', 'SETTINGS', 'CANCEL', 'REPEAT_LAST',
   ]),
 };
 
@@ -53,6 +53,8 @@ const VALIDATORS = {
   CONNECT(m) {
     if (!ROLES.has(m.role)) return fail('role');
     if (m.code !== undefined && typeof m.code !== 'string') return fail('code');
+    if (m.token !== undefined && typeof m.token !== 'string') return fail('token');
+    if (m.tx_key !== undefined && typeof m.tx_key !== 'string') return fail('tx_key');
     if (m.caps !== undefined) {
       // se sanea: lo que no sea una lista de etiquetas válidas se descarta, sin rechazar la conexión
       m.caps = Array.isArray(m.caps)
@@ -110,6 +112,8 @@ const VALIDATORS = {
   },
 };
 VALIDATORS.SEND_MOVE = VALIDATORS.SELECT;
+VALIDATORS.SILENT_MOVE = VALIDATORS.SELECT;
+VALIDATORS.PULSE_MOVE = VALIDATORS.SELECT;
 
 /** Parsea y valida un mensaje entrante. { ok, msg } o { ok:false, error, type? }. */
 function parseDetailed(raw) {

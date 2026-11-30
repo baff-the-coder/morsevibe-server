@@ -8,13 +8,16 @@
   const TEXT_VS = '︎'; // fuerza glifo de texto (no emoji) en el peón negro
 
   // ---------- estado ----------
-  let ws = null, ready = false, hbTimer = null, retry = 500;
+  const KEY_STORAGE = 'morsevibe_tx_key';
+  let ws = null, ready = false, hbTimer = null, retry = 500, authBlocked = false;
+  let txKey = sessionStorage.getItem(KEY_STORAGE) || '';
   let game = null; // último GAME_STATE
   let board = new Array(64).fill(null); // índice = rango*8 + columna (rango 0 = fila 1)
   let status = null; // último STATUS
   let sel = null; // casilla de origen seleccionada
   let pending = null; // { from, to, promotion } ya previsualizado por el servidor
   let selToken = 0, busy = false, lastFen = null, reqSeq = 0;
+  let editMode = false;
   const reqs = new Map();
   let plays = []; // patrones en reproducción (para el destello): { t0, cum, total }
   let lastDuration = null;
@@ -119,7 +122,7 @@
       const pc = board[i];
       const actorTurn = game.turn;
       const mineToMove = pc && !game.status.over && ((isWhite(pc) ? 'w' : 'b') === actorTurn) &&
-        ((actorTurn === game.player_color) || $('rivalBoard').checked) && Object.prototype.hasOwnProperty.call(game.legal || {}, name);
+        ((actorTurn === game.player_color) || $('rivalBoard').checked || editMode) && Object.prototype.hasOwnProperty.call(game.legal || {}, name);
       if (mineToMove) d.classList.add('mine');
       // coordenadas en el borde
       const bottomRow = white ? r === 0 : r === 7;
@@ -169,7 +172,7 @@
 
   function clearSelection(keepPattern) {
     sel = null; pending = null; selToken++;
-    $('promoWrap').classList.remove('show');
+    if (!editMode) $('promoWrap').classList.remove('show');
     if (!keepPattern) { $('pattern').value = ''; $('pattern').classList.remove('sent'); showDuration(null); }
     updateSend();
     render();
@@ -212,13 +215,13 @@
     if (!game) return;
     if (game.status.over) return toast(game.status.text, 'err');
     const rivalTurn = game.turn !== game.player_color;
-    if (rivalTurn && !$('rivalBoard').checked) return toast('Es el turno del rival. Usa Conf > Emular rival.', 'err');
+    if (rivalTurn && !$('rivalBoard').checked && !editMode) return toast('Es el turno del rival. Usa Conf > Emular rival o ✎ Edición de jugada.', 'err');
     if (busy) return;
     const piece = board[sqIdx(name)];
     const mover = piece ? (isWhite(piece) ? 'w' : 'b') : null;
     if (sel && targetsOf(sel).includes(name)) return tryMove(sel, name);
     if (piece && mover === game.turn && targetsOf(name).length) {
-      pending = null; $('pattern').value = ''; showDuration(null); $('promoWrap').classList.remove('show');
+      pending = null; $('pattern').value = ''; showDuration(null); if (!editMode) $('promoWrap').classList.remove('show');
       sel = sel === name ? null : name;
       updateSend(); return render();
     }
@@ -228,8 +231,64 @@
   }
 
   function tryMove(from, to) {
+    if (editMode) return silentMove(from, to);
     if (game.turn !== game.player_color) return rivalMove(from, to);
     preview(from, to);
+  }
+
+  function silentMove(from, to, promotion) {
+    if (busy) return;
+    const promo = promotion !== undefined ? promotion : (isPromotion(from, to) ? $('promo').value : undefined);
+    busy = true; updateSend();
+    request('SILENT_MOVE', { from, to, promotion: promo }, (a) => {
+      busy = false;
+      if (!a.ok) { toast(a.message || 'Movimiento no válido.', 'err'); updateSend(); return; }
+      pending = null; sel = null;
+      const pf = $('pattern');
+      pf.value = a.pattern || '';
+      pf.classList.remove('sent');
+      showDuration(a.total_ms);
+      if (a.total_ms != null) lastDuration = a.total_ms;
+      if (!editMode) $('promoWrap').classList.remove('show');
+      updateSend(); render();
+    });
+  }
+
+  function undoMove() {
+    if (busy) return;
+    busy = true; updateSend();
+    request('UNDO_MOVE', {}, (a) => {
+      busy = false;
+      if (!a.ok) { toast(a.message || 'No se pudo retroceder.', 'err'); updateSend(); return; }
+      clearSelection();
+      toast('Jugada retrocedida.', 'ok');
+    });
+  }
+
+  function pulseLastMove() {
+    if (busy || !game || !game.last_move) return;
+    const lm = game.last_move;
+    busy = true; updateSend();
+    request('PULSE_MOVE', { from: lm.from, to: lm.to, promotion: lm.promotion || undefined }, (a) => {
+      busy = false;
+      if (!a.ok) { toast(a.message || 'No se pudo enviar la vibración.', 'err'); updateSend(); return; }
+      everSent = true;
+      $('pattern').value = a.pattern || $('pattern').value;
+      $('pattern').classList.add('sent');
+      if (a.sent) { startPlay(a.timings, a.start_in_ms, a.queue_mode); lastDuration = a.total_ms; }
+      toast(`Vibrando ${lm.from}-${lm.to}.`, 'ok');
+      updateSend();
+    });
+  }
+
+  function setEditMode(on) {
+    editMode = !!on;
+    $('btnEdit').classList.toggle('active', editMode);
+    $('editBanner').classList.toggle('show', editMode);
+    $('promoWrap').classList.toggle('show', editMode || (pending && isPromotion(pending.from, pending.to)));
+    sel = null; pending = null;
+    render();
+    updateSend();
   }
 
   function rivalMove(from, to) {
@@ -244,6 +303,11 @@
     const rdy = status && status.receiver_connected;
     const canSend = !!pending && !busy && (rdy || $('noRx').checked) && isMyTurn();
     $('btnSend').disabled = !canSend;
+    $('btnSilent').disabled = !pending || busy;
+    $('btnUndo').disabled = !ready || busy || !game || !game.moves.length;
+    const lm = game && game.last_move;
+    $('btnPulseMove').disabled = !ready || busy || !rdy || !lm;
+    $('btnPulseMove').textContent = lm ? `▷ Vibrar ${lm.from}-${lm.to}` : '▷ Vibrar jugada';
     $('btnRepeat').disabled = !(status && status.receiver_connected) || lastDuration == null || !everSent;
   }
   let everSent = false;
@@ -309,7 +373,7 @@
     const changed = g.fen !== lastFen;
     game = g;
     board = parseFen(g.fen);
-    if (changed) { sel = null; pending = null; selToken++; $('promoWrap').classList.remove('show'); }
+    if (changed) { sel = null; pending = null; selToken++; if (!editMode) $('promoWrap').classList.remove('show'); }
     if (g.moves.length === 0 && changed) { $('pattern').value = ''; $('pattern').classList.remove('sent'); showDuration(null); everSent = false; lastDuration = null; }
     lastFen = g.fen;
     $('cWhite').checked = g.player_color === 'w';
@@ -359,9 +423,16 @@
   function onStatus(m) {
     const was = status;
     status = m;
-    $('ips').textContent = m.ips && m.ips.length ? m.ips.join('\n') : '(sin red)';
-    $('ips').style.whiteSpace = 'pre-line';
-    $('port').textContent = m.port;
+    if (m.public_ws) {
+      $('lblIps').textContent = 'Endpoint Android';
+      $('ips').textContent = m.public_ws;
+      $('port').textContent = '443 (WSS)';
+    } else {
+      $('lblIps').textContent = 'IP local';
+      $('ips').textContent = m.ips && m.ips.length ? m.ips.join('\n') : '(sin red)';
+      $('ips').style.whiteSpace = 'pre-line';
+      $('port').textContent = m.port;
+    }
     $('code').textContent = m.code;
     $('dAnd').classList.toggle('on', m.receiver_connected);
     $('tAnd').textContent = m.receiver_connected ? `Conectado (${m.receiver_id})` : 'Desconectado';
@@ -433,7 +504,7 @@
       const p = board[sqIdx(drag.from)];
       const mover = p ? (isWhite(p) ? 'w' : 'b') : null;
       const allowed = game && !busy && !game.status.over && p && mover === game.turn && targetsOf(drag.from).length &&
-        (game.turn === game.player_color || $('rivalBoard').checked);
+        (game.turn === game.player_color || $('rivalBoard').checked || editMode);
       if (!allowed) return;
       drag.dragging = true;
       const g = document.createElement('div');
@@ -457,7 +528,7 @@
       const to = cancelled ? null : squareAt(e.clientX, e.clientY);
       if (to && to !== d.from) {
         sel = null;
-        if (game.turn !== game.player_color) rivalMove(d.from, to); else preview(d.from, to);
+        tryMove(d.from, to);
       } else { render(); }
     } else if (!cancelled) {
       onSquare(d.from);
@@ -468,6 +539,10 @@
 
   // ---------- controles ----------
   $('btnSend').addEventListener('click', sendPending);
+  $('btnEdit').addEventListener('click', () => setEditMode(!editMode));
+  $('btnUndo').addEventListener('click', undoMove);
+  $('btnSilent').addEventListener('click', () => { if (pending) silentMove(pending.from, pending.to, pending.promotion); });
+  $('btnPulseMove').addEventListener('click', pulseLastMove);
   $('btnCancel').addEventListener('click', () => { stopPlays(); request('CANCEL', {}, () => toast('Vibración cancelada y cola vaciada.', 'ok')); });
   $('btnRepeat').addEventListener('click', () => {
     request('REPEAT_LAST', {}, (a) => {
@@ -552,29 +627,60 @@
 
   // ---------- conexión ----------
   function setConnected(on) {
-    $('offline').classList.toggle('show', !on);
+    $('offline').classList.toggle('show', !on && !authBlocked);
     btn.disabled = !on;
-    if (!on) { setActive(false); $('dAnd').classList.remove('on'); $('tAnd').textContent = 'Desconectado'; stopPlays(); }
+    if (!on) { setActive(false); $('dAnd').classList.remove('on'); $('tAnd').textContent = 'Desconectado'; stopPlays(); updateSend(); }
+  }
+
+  function showAuth(msg) {
+    authBlocked = true;
+    $('offline').classList.remove('show');
+    $('authBox').classList.add('show');
+    $('authErr').textContent = msg || '';
+    $('txKeyInput').focus();
   }
 
   function connect() {
-    ws = new WebSocket(`ws://${location.host}/ws`);
-    ws.onopen = () => ws.send(JSON.stringify({ type: 'CONNECT', role: 'transmitter', device_id: 'pc_ui' }));
+    authBlocked = false;
+    const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+    ws = new WebSocket(`${proto}://${location.host}/ws`);
+    ws.onopen = () => {
+      const payload = { type: 'CONNECT', role: 'transmitter', device_id: 'pc_ui' };
+      if (txKey) payload.tx_key = txKey;
+      ws.send(JSON.stringify(payload));
+    };
     ws.onmessage = (e) => {
       let m; try { m = JSON.parse(e.data); } catch { return; }
       if (m.type === 'CONNECT' && m.ok) {
         ready = true; retry = 500; setConnected(true);
+        $('authBox').classList.remove('show');
+        $('authErr').textContent = '';
+        if (txKey) sessionStorage.setItem(KEY_STORAGE, txKey);
         hbTimer = setInterval(() => tx('HEARTBEAT'), 1000);
+      } else if (m.type === 'CONNECT' && !m.ok) {
+        if (m.error === 'auth_required' || m.error === 'too_many_attempts') {
+          if (m.error === 'auth_required') sessionStorage.removeItem(KEY_STORAGE);
+          showAuth(m.error === 'too_many_attempts' ? 'Demasiados intentos. Espera 60 s.' : 'Introduce la clave de transmisor.');
+        }
       } else if (m.type === 'STATUS') onStatus(m);
       else if (m.type === 'GAME_STATE') onGameState(m);
       else if (m.type === 'ACK') onAck(m);
     };
     ws.onclose = () => {
       ready = false; clearInterval(hbTimer); setConnected(false); held = false; busy = false; reqs.clear();
+      if (authBlocked) return;
       setTimeout(connect, retry); retry = Math.min(retry * 2, 4000);
     };
     ws.onerror = () => {};
   }
+
+  function submitAuth() {
+    txKey = $('txKeyInput').value.trim();
+    if (!txKey) return showAuth('Escribe la clave de transmisor.');
+    connect();
+  }
+  $('btnAuth').addEventListener('click', submitAuth);
+  $('txKeyInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') submitAuth(); });
 
   setConnected(false);
   render();

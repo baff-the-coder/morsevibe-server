@@ -1,0 +1,10 @@
+node_modules
+dist
+config.json
+.git
+.env
+.env.*
+test
+tools
+*.bat
+*.md

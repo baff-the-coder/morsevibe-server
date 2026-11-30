@@ -84,6 +84,10 @@
   button.btn:hover:not(:disabled) { border-color: var(--accent); }
   button.btn:disabled { opacity: .4; cursor: not-allowed; }
   button.btn.danger { border-color: var(--bad); color: var(--bad); }
+  button.btn.toggle.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+  button.btn.accent { border-color: var(--ok); color: var(--ok); }
+  .editbanner { display: none; margin-top: 10px; padding: 8px 12px; border-radius: 10px; background: rgba(99,102,241,.14); border: 1px solid rgba(99,102,241,.35); font-size: 13px; color: var(--text); }
+  .editbanner.show { display: block; }
   label.chk { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; color: var(--mute); cursor: pointer; }
   #promoWrap { display: none; align-items: center; gap: 8px; }
   #promoWrap.show { display: inline-flex; }
@@ -133,6 +137,12 @@
   #msg.show { opacity: 1; } #msg.err { border-color: var(--bad); } #msg.ok { border-color: var(--ok); }
   #offline { display: none; position: fixed; inset: 0; background: rgba(0,0,0,.55); z-index: 60; align-items: center; justify-content: center; color: #fff; font-weight: 650; font-size: 18px; }
   #offline.show { display: flex; }
+  #authBox { display: none; position: fixed; inset: 0; background: rgba(0,0,0,.68); z-index: 70; align-items: center; justify-content: center; padding: 16px; }
+  #authBox.show { display: flex; }
+  .authpanel { width: 100%; max-width: 380px; background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 20px; display: flex; flex-direction: column; gap: 12px; }
+  .authpanel h2 { margin: 0; font-size: 15px; }
+  .authpanel input { width: 100%; padding: 10px 12px; }
+  #authErr { color: var(--bad); font-size: 12px; min-height: 16px; }
 </style>
 </head>
 <body>
@@ -170,10 +180,15 @@
           <div id="prog"><div id="progbar"></div></div>
         </div>
         <div class="actions">
+          <button class="btn toggle" id="btnEdit" title="Mover blancas o negras en el tablero sin enviar pulsos">✎ Edición de jugada</button>
+          <button class="btn" id="btnUndo" disabled title="Retroceder la última jugada en el tablero">↶ Retroceder</button>
+          <button class="btn" id="btnSilent" disabled title="Aplicar la jugada previsualizada sin enviar pulso">Mover sin vibrar</button>
+          <button class="btn accent" id="btnPulseMove" disabled title="Enviar pulso Morse de la última jugada en el tablero">▷ Vibrar jugada</button>
           <button class="btn" id="btnRepeat" disabled>Repetir último</button>
           <button class="btn danger" id="btnCancel">Cancelar vibración</button>
           <button class="btn" id="btnNew">Nueva partida</button>
         </div>
+        <div class="editbanner" id="editBanner">Modo edición activo: puedes mover blancas y negras sin enviar pulsos. Retrocede si lo necesitas y pulsa <b>▷ Vibrar jugada</b> para mandar solo la jugada elegida.</div>
       </div>
 
       <div class="card game">
@@ -192,7 +207,7 @@
 
       <div class="card">
         <h2>Conf</h2>
-        <div class="row"><span class="label">IP local</span><span class="val" id="ips">—</span></div>
+        <div class="row"><span class="label" id="lblIps">IP local</span><span class="val" id="ips">—</span></div>
         <div class="row"><span class="label">Puerto</span><span class="val" id="port">—</span></div>
         <div class="row"><span class="label">Código de vinculación</span><span class="val code" id="code">——</span></div>
         <div class="row"><span class="label">Android</span><span class="val"><span class="dot" id="dAnd"></span><span id="tAnd">Desconectado</span></span></div>
@@ -230,6 +245,14 @@
 
   <div id="msg" role="status"></div>
   <div id="offline">Servidor desconectado… reintentando</div>
+  <div id="authBox">
+    <div class="authpanel">
+      <h2>Acceso al transmisor</h2>
+      <input id="txKeyInput" type="password" placeholder="Clave de transmisor (TRANSMITTER_KEY)" autocomplete="current-password">
+      <div id="authErr"></div>
+      <button class="btn" id="btnAuth" type="button">Conectar</button>
+    </div>
+  </div>
   <script src="/chess.js"></script>
 </body>
 </html>

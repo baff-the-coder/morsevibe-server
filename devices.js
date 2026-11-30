@@ -20,6 +20,18 @@ function isLoopback(addr) {
   return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
 }
 
+/** Obtiene la IP del cliente; si hay proxy de confianza, toma el último salto de X-Forwarded-For. */
+function clientIp(req, trustProxy = false) {
+  if (trustProxy) {
+    const xff = req.headers && req.headers['x-forwarded-for'];
+    if (typeof xff === 'string' && xff.trim()) {
+      const parts = xff.split(',').map((s) => s.trim()).filter(Boolean);
+      if (parts.length) return parts[parts.length - 1];
+    }
+  }
+  return (req.socket && req.socket.remoteAddress) || '';
+}
+
 function safeEqual(a, b) {
   const ha = crypto.createHash('sha256').update(String(a)).digest();
   const hb = crypto.createHash('sha256').update(String(b)).digest();
@@ -139,4 +151,4 @@ class DeviceManager {
   }
 }
 
-module.exports = { localIPs, isLoopback, safeEqual, AttemptLimiter, PulseQueue, DeviceManager };
+module.exports = { localIPs, isLoopback, clientIp, safeEqual, AttemptLimiter, PulseQueue, DeviceManager };

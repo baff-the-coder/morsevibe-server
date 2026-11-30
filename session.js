@@ -91,6 +91,21 @@ class ChessSession {
     return rec;
   }
 
+  /** Retrocede una semijugada reconstruyendo el estado desde el inicio para preservar reglas y repeticiones. */
+  undo() {
+    if (!this.moves.length) {
+      return { ok: false, error: 'no_moves', message: 'No hay jugadas para retroceder.' };
+    }
+    const undone = this.moves.pop();
+    const g = new Game();
+    for (const m of this.moves) {
+      g.move({ from: m.from, to: m.to, promotion: m.promotion });
+    }
+    this.game = g;
+    this.lastMove = this.moves.length ? this.moves[this.moves.length - 1] : null;
+    return { ok: true, undone };
+  }
+
   // ---------- Emulación del rival ----------
 
   randomRivalMove() {

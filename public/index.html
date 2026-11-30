@@ -47,15 +47,26 @@
   #indicator.show { visibility: visible; }
   .hint { color: var(--mute); font-size: 13px; }
   .ips { display: flex; flex-direction: column; gap: 2px; }
+  .auth { display: none; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .auth.show { display: flex; }
+  .auth input { flex: 1; min-width: 160px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit; }
+  .auth button { padding: 8px 14px; border-radius: 8px; border: 0; background: var(--accent); color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
+  .auth-err { color: var(--bad); font-size: 12px; width: 100%; }
 </style>
 </head>
 <body>
   <h1>MorseVibe Server</h1>
   <a class="hint" href="/chess.html" style="color:var(--accent);font-weight:600;text-decoration:none">♞ Abrir MorseChess (tablero de ajedrez) →</a>
 
+  <div class="card auth" id="authCard">
+    <input id="txKeyInput" type="password" placeholder="Clave de transmisor (TRANSMITTER_KEY)" autocomplete="current-password">
+    <button id="btnAuth" type="button">Conectar</button>
+    <div class="auth-err" id="authErr"></div>
+  </div>
+
   <div class="card">
     <div class="row"><span class="label">Servidor</span><span class="val"><span class="dot" id="dSrv"></span><span id="tSrv">Detenido</span></span></div>
-    <div class="row"><span class="label">IP local</span><span class="val ips" id="ips">—</span></div>
+    <div class="row"><span class="label" id="lblIps">IP local</span><span class="val ips" id="ips">—</span></div>
     <div class="row"><span class="label">Puerto</span><span class="val" id="port">—</span></div>
     <div class="row"><span class="label">Código de vinculación</span><span class="val code" id="code">——</span></div>
     <div class="row"><span class="label">Android</span><span class="val"><span class="dot" id="dAnd"></span><span id="tAnd">Desconectado</span></span></div>
@@ -71,7 +82,9 @@
 (() => {
   const $ = (id) => document.getElementById(id);
   const btn = $('tx');
-  let ws = null, ready = false, held = false, hbTimer = null, retry = 500;
+  const KEY_STORAGE = 'morsevibe_tx_key';
+  let ws = null, ready = false, held = false, hbTimer = null, retry = 500, authBlocked = false;
+  let txKey = sessionStorage.getItem(KEY_STORAGE) || '';
 
   function setSrv(on) {
     $('dSrv').classList.toggle('on', on);
@@ -87,17 +100,45 @@
     if (ws && ready) ws.send(JSON.stringify({ type, device_id: 'pc_ui', timestamp: Date.now() }));
   }
 
+  function showAuth(msg) {
+    authBlocked = true;
+    $('authCard').classList.add('show');
+    $('authErr').textContent = msg || '';
+    $('txKeyInput').focus();
+  }
+
   function connect() {
-    ws = new WebSocket(`ws://${location.host}/ws`);
-    ws.onopen = () => ws.send(JSON.stringify({ type: 'CONNECT', role: 'transmitter', device_id: 'pc_ui' }));
+    authBlocked = false;
+    const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+    ws = new WebSocket(`${proto}://${location.host}/ws`);
+    ws.onopen = () => {
+      const payload = { type: 'CONNECT', role: 'transmitter', device_id: 'pc_ui' };
+      if (txKey) payload.tx_key = txKey;
+      ws.send(JSON.stringify(payload));
+    };
     ws.onmessage = (e) => {
       let m; try { m = JSON.parse(e.data); } catch { return; }
       if (m.type === 'CONNECT' && m.ok) {
         ready = true; retry = 500; setSrv(true);
+        $('authCard').classList.remove('show');
+        $('authErr').textContent = '';
+        if (txKey) sessionStorage.setItem(KEY_STORAGE, txKey);
         hbTimer = setInterval(() => tx('HEARTBEAT'), 1000);
+      } else if (m.type === 'CONNECT' && !m.ok) {
+        if (m.error === 'auth_required' || m.error === 'too_many_attempts') {
+          if (m.error === 'auth_required') sessionStorage.removeItem(KEY_STORAGE);
+          showAuth(m.error === 'too_many_attempts' ? 'Demasiados intentos. Espera 60 s.' : 'Introduce la clave de transmisor.');
+        }
       } else if (m.type === 'STATUS') {
-        $('ips').innerHTML = (m.ips.length ? m.ips : ['(sin red)']).map(i => `<span>${i}</span>`).join('');
-        $('port').textContent = m.port;
+        if (m.public_ws) {
+          $('lblIps').textContent = 'Endpoint Android';
+          $('ips').innerHTML = `<span>${m.public_ws}</span>`;
+          $('port').textContent = '443 (WSS)';
+        } else {
+          $('lblIps').textContent = 'IP local';
+          $('ips').innerHTML = (m.ips.length ? m.ips : ['(sin red)']).map(i => `<span>${i}</span>`).join('');
+          $('port').textContent = m.port;
+        }
         $('code').textContent = m.code;
         $('dAnd').classList.toggle('on', m.receiver_connected);
         $('tAnd').textContent = m.receiver_connected ? `Conectado (${m.receiver_id})` : 'Desconectado';
@@ -107,10 +148,19 @@
     };
     ws.onclose = () => {
       ready = false; clearInterval(hbTimer); setSrv(false); held = false;
+      if (authBlocked) return;
       setTimeout(connect, retry); retry = Math.min(retry * 2, 4000);
     };
     ws.onerror = () => {};
   }
+
+  function submitAuth() {
+    txKey = $('txKeyInput').value.trim();
+    if (!txKey) return showAuth('Escribe la clave de transmisor.');
+    connect();
+  }
+  $('btnAuth').addEventListener('click', submitAuth);
+  $('txKeyInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') submitAuth(); });
 
   function down() { if (held || !ready) return; held = true; setActive(true); tx('PRESS'); }
   function up()   { if (!held) return;          held = false; setActive(false); tx('RELEASE'); }

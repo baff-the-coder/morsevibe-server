@@ -9,13 +9,16 @@ const cfg = require('./config').load();
 const proto = require('./protocol');
 const morse = require('./morse');
 const { ChessSession } = require('./session');
-const { localIPs, isLoopback, safeEqual, AttemptLimiter, PulseQueue, DeviceManager } = require('./devices');
+const { localIPs, isLoopback, clientIp, safeEqual, AttemptLimiter, PulseQueue, DeviceManager } = require('./devices');
 
 const PORT = Number(process.env.PORT || cfg.port);
 const dm = new DeviceManager();
 const limiter = new AttemptLimiter(5, 60000);
 dm.pulses = new PulseQueue(
-  (type) => (type === 'PRESS' ? press() : release()),
+  (type) => {
+    if (dm.receiver && dm.receiver.patternCapable) return; // receptor con 'pattern' reproduce la secuencia localmente
+    return type === 'PRESS' ? press() : release();
+  },
   () => broadcastStatus(),
 );
 
@@ -44,14 +47,18 @@ const STATIC = {
   '/chess.js': { file: 'chess.js', type: 'application/javascript; charset=utf-8' },
 };
 const CHESS_CSP =
-  "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws://localhost:* ws://127.0.0.1:*; img-src 'self' data:; base-uri 'none'; form-action 'none'";
+  "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' wss: ws://localhost:* ws://127.0.0.1:*; img-src 'self' data:; base-uri 'none'; form-action 'none'";
 
 const httpServer = http.createServer((req, res) => {
-  if (!isLoopback(req.socket.remoteAddress)) {
+  const urlPath = (req.url || '').split('?')[0];
+  if (req.method === 'GET' && urlPath === '/healthz') {
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    return res.end('{"ok":true}');
+  }
+  if (!cfg.allow_remote_http && !isLoopback(req.socket.remoteAddress)) {
     res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
     return res.end('Forbidden');
   }
-  const urlPath = (req.url || '').split('?')[0];
   const entry = req.method === 'GET' ? STATIC[urlPath] : null;
   if (entry) {
     fs.readFile(path.join(__dirname, 'public', entry.file), (err, data) => {
@@ -77,14 +84,16 @@ const MAX_PEER_BYTES = 1024;
 const wss = new WebSocketServer({ noServer: true, maxPayload: 16384 });
 
 httpServer.on('upgrade', (req, socket, head) => {
-  if (req.url !== '/ws') {
+  const urlPath = (req.url || '').split('?')[0];
+  if (urlPath !== '/ws') {
     socket.destroy();
     return;
   }
   socket.setNoDelay(true); // baja latencia
   wss.handleUpgrade(req, socket, head, (ws) => {
     ws.meta = {
-      ip: req.socket.remoteAddress,
+      ip: clientIp(req, cfg.trust_proxy),
+      host: req.headers.host || null,
       origin: req.headers.origin || null,
       role: null,
       id: null,
@@ -108,6 +117,7 @@ function statusPayload() {
     server: 'running',
     ips: localIPs(),
     port: PORT,
+    public_ws: cfg.public_host ? `wss://${cfg.public_host}/ws` : null,
     code: cfg.pairing_code,
     receiver_connected: !!dm.receiver,
     receiver_id: dm.receiver ? dm.receiver.id : null,
@@ -156,6 +166,7 @@ function cancelPulseQueue(reason) {
   const had = dm.pulses.clear();
   dm.manualPressed = false;
   if (dm.pressed) release();
+  if (had && dm.receiver && dm.receiver.patternCapable) sendToReceiver('CANCEL');
   if (had && reason) console.log('[cola de pulsos cancelada]', reason);
   broadcastStatus();
   return had;
@@ -184,7 +195,7 @@ function receiverReady() {
   return { ok: true };
 }
 
-/** Programa una jugada como una secuencia temporizada de PRESS/RELEASE. */
+/** Programa una jugada como una secuencia temporizada de PRESS/RELEASE (o PATTERN si el receptor lo soporta). */
 function enqueuePulses(timings, totalMs) {
   const bad = morse.checkTimings(timings);
   if (bad) return { ok: false, error: 'pattern_invalid', message: `Secuencia de pulsos no válida: ${bad}.` };
@@ -195,6 +206,18 @@ function enqueuePulses(timings, totalMs) {
   const id = dm.pulses.newId();
   const t = dm.pulses.add(id, timings);
   dm.lastPulseSequence = { timings, total_ms: totalMs };
+  if (dm.receiver && dm.receiver.patternCapable) {
+    send(dm.receiver.ws, 'PATTERN', {
+      device_id: dm.receiver.id,
+      id,
+      timings,
+      total_ms: totalMs,
+      queue_policy: policy,
+      start_in_ms: t.startInMs,
+      timestamp: Date.now(),
+      seq: dm.nextSeq(),
+    });
+  }
   return { ok: true, id, start_in_ms: t.startInMs, mode: policy };
 }
 
@@ -354,6 +377,63 @@ function handleSettings(ws, m) {
   broadcastStatus();
 }
 
+function handleSilentMove(ws, m) {
+  const ack = (o) => send(ws, 'ACK', { ref: 'SILENT_MOVE', req: m.req, ...o });
+  const turn = session.game.turn();
+  const v = session.validate(m.from, m.to, m.promotion, turn);
+  if (!v.ok) return ack(v);
+  let enc;
+  try {
+    enc = encodeMove(v.move);
+  } catch (e) {
+    return ack(encodeError(e));
+  }
+  const by = turn === session.playerColor ? 'me' : 'rival';
+  const rec = session.apply(v.move, by);
+  ack({
+    ok: true,
+    move: { from: rec.from, to: rec.to, promotion: v.move.promotion && v.move.promotion !== 'q' ? v.move.promotion : null },
+    pattern: enc.pattern,
+    timings: enc.timings,
+    total_ms: enc.total_ms,
+  });
+  broadcastGame();
+}
+
+function handleUndoMove(ws, m) {
+  const r = session.undo();
+  if (!r.ok) return send(ws, 'ACK', { ref: 'UNDO_MOVE', req: m.req, ...r });
+  send(ws, 'ACK', { ref: 'UNDO_MOVE', req: m.req, ok: true, undone: r.undone });
+  broadcastGame();
+}
+
+function handlePulseMove(ws, m) {
+  const ack = (o) => send(ws, 'ACK', { ref: 'PULSE_MOVE', req: m.req, ...o });
+  if (dm.manualPressed) return ack({ ok: false, error: 'busy_pressed', message: 'Suelta el botón Vibrar antes de enviar una jugada.' });
+  let enc;
+  try {
+    enc = encodeMove({ from: m.from, to: m.to, promotion: m.promotion });
+  } catch (e) {
+    return ack(encodeError(e));
+  }
+  const rdy = receiverReady();
+  if (!rdy.ok) return ack(rdy);
+  const sent = enqueuePulses(enc.timings, enc.total_ms);
+  if (!sent.ok) return ack(sent);
+  broadcastStatus();
+  ack({
+    ok: true,
+    sent: true,
+    id: sent.id,
+    start_in_ms: sent.start_in_ms,
+    queue_mode: sent.mode,
+    move: { from: m.from, to: m.to, promotion: m.promotion && m.promotion !== 'q' ? m.promotion : null },
+    pattern: enc.pattern,
+    timings: enc.timings,
+    total_ms: enc.total_ms,
+  });
+}
+
 wss.on('connection', (ws) => {
   // Si no se identifica en 5 s, se cierra.
   const authTimer = setTimeout(() => {
@@ -414,6 +494,15 @@ wss.on('connection', (ws) => {
       case 'SEND_MOVE':
         handleSendMove(ws, m);
         break;
+      case 'SILENT_MOVE':
+        handleSilentMove(ws, m);
+        break;
+      case 'UNDO_MOVE':
+        handleUndoMove(ws, m);
+        break;
+      case 'PULSE_MOVE':
+        handlePulseMove(ws, m);
+        break;
       case 'REPEAT_LAST':
         handleRepeat(ws, m);
         break;
@@ -443,18 +532,44 @@ wss.on('connection', (ws) => {
   ws.on('error', () => { });
 });
 
+function isValidTransmitterOrigin(meta) {
+  if (!meta.origin) return true;
+  if (!cfg.allow_remote_http) {
+    return meta.origin === `http://localhost:${PORT}` || meta.origin === `http://127.0.0.1:${PORT}`;
+  }
+  try {
+    const u = new URL(meta.origin);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+    if (meta.host && u.host === meta.host) return true;
+    if (cfg.public_host && u.host === cfg.public_host) return true;
+  } catch {
+    return false;
+  }
+  return false;
+}
+
 function handleConnect(ws, m) {
   const ip = ws.meta.ip;
 
   if (m.role === 'transmitter') {
-    // La interfaz de transmisión solo es válida desde este mismo PC y desde nuestra página.
-    const originOk =
-      !ws.meta.origin ||
-      ws.meta.origin === `http://localhost:${PORT}` ||
-      ws.meta.origin === `http://127.0.0.1:${PORT}`;
-    if (!isLoopback(ip) || !originOk) {
+    const originOk = isValidTransmitterOrigin(ws.meta);
+    const ipOk = cfg.allow_remote_http || isLoopback(ip);
+    if (!ipOk || !originOk) {
       send(ws, 'CONNECT', { ok: false, error: 'forbidden' });
       return ws.close(4003, 'forbidden');
+    }
+    if (cfg.transmitter_key) {
+      if (limiter.blocked(ip)) {
+        send(ws, 'CONNECT', { ok: false, error: 'too_many_attempts' });
+        return ws.close(4029, 'too_many_attempts');
+      }
+      const provided = m.tx_key || m.code || '';
+      if (!provided || !safeEqual(provided, cfg.transmitter_key)) {
+        limiter.fail(ip);
+        send(ws, 'CONNECT', { ok: false, error: 'auth_required' });
+        return ws.close(4003, 'auth_required');
+      }
+      limiter.ok(ip);
     }
     ws.meta.role = 'transmitter';
     ws.meta.authed = true;
@@ -467,16 +582,24 @@ function handleConnect(ws, m) {
     return;
   }
 
-  // receptor Android
+  // receptor Android (autenticación estricta por código/token e ID opcional para 1 solo usuario)
   if (limiter.blocked(ip)) {
     send(ws, 'CONNECT', { ok: false, error: 'too_many_attempts' });
     return ws.close(4029, 'too_many_attempts');
   }
-  if (!m.code || !safeEqual(m.code, cfg.pairing_code)) {
+  const deviceId = m.device_id || (cfg.allowed_device_id ? '' : 'android_01');
+  const idOk = !cfg.allowed_device_id || Boolean(deviceId && safeEqual(deviceId, cfg.allowed_device_id));
+  const tokenOk = !cfg.receiver_token || Boolean(m.token && safeEqual(m.token, cfg.receiver_token));
+  const codeOk = cfg.receiver_token
+    ? (m.code === undefined ? tokenOk : Boolean(m.code && safeEqual(m.code, cfg.pairing_code)))
+    : Boolean(m.code && safeEqual(m.code, cfg.pairing_code));
+
+  if (!idOk || !tokenOk || !codeOk) {
     limiter.fail(ip);
-    console.log(`[receptor] código incorrecto desde ${ip}`);
-    send(ws, 'CONNECT', { ok: false, error: 'bad_code' });
-    return ws.close(4001, 'bad_code');
+    const err = !idOk ? 'bad_device_id' : !tokenOk ? 'bad_token' : 'bad_code';
+    console.log(`[receptor] rechazo (${err}) desde ${ip}`);
+    send(ws, 'CONNECT', { ok: false, error: err });
+    return ws.close(4001, err);
   }
   limiter.ok(ip);
 
@@ -492,12 +615,13 @@ function handleConnect(ws, m) {
   }
   ws.meta.role = 'receiver';
   ws.meta.authed = true;
-  ws.meta.id = m.device_id || 'android_01';
-  dm.receiver = { ws, id: ws.meta.id, lastSeen: Date.now(), ip };
+  ws.meta.id = deviceId;
+  const patternCapable = Array.isArray(m.caps) && m.caps.includes('pattern');
+  dm.receiver = { ws, id: ws.meta.id, lastSeen: Date.now(), ip, patternCapable };
   dm.pulses.clear();
   dm.pressed = false;
   dm.manualPressed = false;
-  console.log(`[receptor] conectado: ${ws.meta.id} (${ip})`);
+  console.log(`[receptor] conectado: ${ws.meta.id} (${ip})${patternCapable ? ' [pattern]' : ''}`);
   send(ws, 'CONNECT', { ok: true, role: 'receiver', device_id: ws.meta.id });
   broadcastStatus();
 }
@@ -535,11 +659,16 @@ httpServer.on('error', (e) => {
 });
 
 httpServer.listen(PORT, '0.0.0.0', () => {
-  const url = `http://localhost:${PORT}`;
+  const url = cfg.public_host ? `https://${cfg.public_host}` : `http://localhost:${PORT}`;
   console.log('MorseVibe Server iniciado');
   console.log(`  Interfaz:  ${url}   (ajedrez: ${url}/chess.html)`);
-  for (const ip of localIPs()) console.log(`  Android -> IP ${ip}  puerto ${PORT}`);
-  console.log(`  Código de vinculación: ${cfg.pairing_code}`);
+  if (cfg.public_host) console.log(`  Android -> wss://${cfg.public_host}/ws`);
+  else for (const ip of localIPs()) console.log(`  Android -> IP ${ip}  puerto ${PORT}`);
+  if (!cfg.transmitter_key) console.log(`  Código de vinculación: ${cfg.pairing_code}`);
+  else console.log('  Autenticación de transmisor activa (TRANSMITTER_KEY).');
+  if (cfg.allowed_device_id || cfg.receiver_token) {
+    console.log(`  Restricción de receptor único: ${cfg.allowed_device_id ? 'device_id ' : ''}${cfg.receiver_token ? 'token' : ''}`.trim());
+  }
   if (cfg.open_browser) {
     const cmd =
       process.platform === 'win32' ? `start "" "${url}"` : process.platform === 'darwin' ? `open "${url}"` : `xdg-open "${url}"`;
