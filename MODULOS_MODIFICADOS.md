@@ -18,6 +18,7 @@ Registro paso a paso de los cambios aplicados en `morsevibe-server` manteniendo 
     - `TRANSMITTER_TIMEOUT_MS` y `RECEIVER_TIMEOUT_MS` (ajuste de timeouts para red móvil/Internet).
   - Se asegura la creación recursiva del directorio padre de `CONFIG_PATH` (útil con volúmenes montados vía `MORSEVIBE_CONFIG`).
   - Los secretos inyectados por variables de entorno se aplican en memoria después de guardar `config.json` para no escribir credenciales en disco.
+  - El servidor falla al cargar la configuración si `ALLOW_REMOTE_HTTP=true` y no se ha configurado `TRANSMITTER_KEY`.
 
 ---
 
@@ -47,7 +48,7 @@ Registro paso a paso de los cambios aplicados en `morsevibe-server` manteniendo 
   - **Healthcheck**: `GET /healthz` responde `200 {"ok":true}` independientemente de `allow_remote_http`.
   - **Acceso HTTP y CSP**: si `cfg.allow_remote_http` es `true`, permite servir los 4 recursos estáticos cerrados fuera de loopback; `CHESS_CSP` incluye `wss:` en `connect-src`.
   - **Upgrade WS**: limpia query string al comprobar `/ws` (`(req.url || '').split('?')[0]`) y guarda `ip` vía `clientIp(req, cfg.trust_proxy)` y `host` en `ws.meta`.
-  - **Seguridad del transmisor**: `isValidTransmitterOrigin(meta)` valida `Origin` contra `Host`/`PUBLIC_HOST` en modo remoto; si `cfg.transmitter_key` está configurado, exige `tx_key` (con `safeEqual` y `AttemptLimiter`, respondiendo `auth_required` / cierre `4003`).
+  - **Seguridad del transmisor**: `isValidTransmitterOrigin(meta)` valida `Origin` contra `Host`/`PUBLIC_HOST` en modo remoto; el modo remoto requiere `TRANSMITTER_KEY` y exige `tx_key` (con `safeEqual` y `AttemptLimiter`, respondiendo `auth_required` / cierre `4003`).
   - **Receptor único por ID o token**: en `handleConnect` (`role: 'receiver'`), valida `cfg.allowed_device_id` contra `m.device_id` (`bad_device_id`) y `cfg.receiver_token` contra `m.token` (`bad_token`) usando `safeEqual`, además de `pairing_code` (`bad_code`, opcional si el cliente autentica con `receiver_token`).
   - **Modo `PATTERN` / `CANCEL`**: si `m.caps` incluye `'pattern'`, marca `dm.receiver.patternCapable = true`. Al encolar jugadas (`enqueuePulses`), envía un único mensaje `PATTERN` con `timings[]` sin emitir `PRESS`/`RELEASE` individuales; `cancelPulseQueue()` envía `CANCEL` al receptor.
   - **Nuevos handlers de ajedrez**:

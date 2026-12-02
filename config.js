@@ -125,6 +125,10 @@ function load() {
   const envRxTimeout = envInt('RECEIVER_TIMEOUT_MS', 1000, 120000);
   if (envRxTimeout !== undefined) merged.receiver_timeout_ms = envRxTimeout;
 
+  if (merged.allow_remote_http && !merged.transmitter_key) {
+    throw new Error('ALLOW_REMOTE_HTTP=true requiere TRANSMITTER_KEY para habilitar acceso remoto.');
+  }
+
   return merged;
 }
 

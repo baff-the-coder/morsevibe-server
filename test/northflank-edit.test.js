@@ -1,7 +1,7 @@
 'use strict';
 // Pruebas de integración para: modo Northflank (proxy, auth transmisor, 1 receptor por ID/token, PATTERN/CANCEL)
 // y edición de tablero (SILENT_MOVE, UNDO_MOVE, PULSE_MOVE).
-const { spawn } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -43,6 +43,23 @@ function client(headers = {}, query = '') {
 }
 
 (async () => {
+  const insecureConfigPath = path.join(os.tmpdir(), `morsevibe-nf-no-key-${process.pid}.json`);
+  const insecureStart = spawnSync(process.execPath, ['-e', "require('./config').load()"], {
+    cwd: path.join(__dirname, '..'),
+    env: {
+      ...process.env,
+      MORSEVIBE_CONFIG: insecureConfigPath,
+      ALLOW_REMOTE_HTTP: 'true',
+      TRANSMITTER_KEY: '',
+    },
+    encoding: 'utf8',
+  });
+  check(
+    'modo remoto sin TRANSMITTER_KEY falla al iniciar',
+    insecureStart.status !== 0 && insecureStart.stderr.includes('ALLOW_REMOTE_HTTP=true requiere TRANSMITTER_KEY')
+  );
+  fs.rmSync(insecureConfigPath, { force: true });
+
   const srv = spawn('node', [path.join(__dirname, '..', 'server.js')], {
     env: {
       ...process.env,
